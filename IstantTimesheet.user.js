@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IstantTimesheet
 // @namespace    http://tampermonkey.net/
-// @version      2026-09-10.10-50
+// @version      2026-09-10.13-29
 // @description  try to take over the world!
 // @author       MrDblNИ
 // @match        https://main.dpp9kycckl9u1.amplifyapp.com/*
