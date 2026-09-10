@@ -597,7 +597,7 @@
     details{margin:8px 0}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;font:12px/1.45 Consolas,monospace}small{color:#536d63}.absence{padding:8px;border:1px solid #dbe5e0;margin:6px 0}.hidden{display:none}
   </style>
   <section id="codex-turni-panel" aria-label="Importazione locale turni">
-    <header><strong>Turni da testo · v0.13.0</strong><button id="close-panel" type="button" aria-label="Chiudi pannello">Chiudi</button></header>
+    <header><strong>${GM_info.script.name} · ${GM_info.script.version}</strong><button id="close-panel" type="button" aria-label="Chiudi pannello">Chiudi</button></header>
     <div id="body">
       <p id="context">Apri una bozza mensile nel sito.</p>
       <div class="grid"><div><label for="project">Commessa di lavoro</label><select id="project"></select></div><div><label for="month">Mese dei codici incollati</label><input id="month" type="month"></div></div>
