@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IstantTimesheet
 // @namespace    http://tampermonkey.net/
-// @version      2026-09-10.13-29
+// @version      2026-09-23.19-21-00
 // @description  try to take over the world!
 // @author       MrDblNИ
 // @match        https://main.dpp9kycckl9u1.amplifyapp.com/*
@@ -257,6 +257,9 @@
     const gross = slots.reduce((sum, s) => { const [a, b] = interval(s); return sum + (b - a) / 60; }, 0);
     return gross - (lunch && slots.some(s => minutes(s.hourFrom) <= 780 && minutes(s.hourTo) >= 840) ? 1 : 0);
   }
+  function shift2WithExtraHour(rule) {
+    return { ...rule, to: clock((minutes(rule.to) + 60) % 1440) };
+  }
   function slotsWithIds(configs, previous = []) {
     assert(Array.isArray(previous), 'Fasce esistenti in formato non riconosciuto.');
     const used = new Set();
@@ -458,7 +461,7 @@
           assert(rule, `Turno ${code} non configurato.`);
           const existingRep = Number(work.days[index].repHour?.hour || 0) !== 0 || (work.days[index].repHour?.timeSlot || []).length > 0;
           const hasReperibilita = extras.manage ? dayExtras.REP.length > 0 : existingRep;
-          const appliedRule = code === '2' && !weekend && rule.from === '06:00' && rule.to === '14:00' && !hasReperibilita ? { ...rule, to: '15:00' } : rule;
+          const appliedRule = code === '2' && !weekend && !hasReperibilita ? shift2WithExtraHour(rule) : rule;
           const slots = shiftSlot(appliedRule, weekend ? work.days[index].strHour?.timeSlot || [] : work.days[index].timeSlot || []);
           const gross = shiftHours(slots), calculated = shiftHours(slots, true);
           const hours = weekend ? 0 : appliedRule.hours === null || appliedRule.hours === undefined || appliedRule.hours === '' ? calculated : validHours(appliedRule.hours);
@@ -467,7 +470,7 @@
             strHour: weekend ? { ...(work.days[index].strHour || {}), hour: gross, timeSlot: slots } : extras.manage ? zero() : copy(work.days[index].strHour || zero()),
             repHour: extras.manage ? zero() : copy(work.days[index].repHour || zero()), orHour: weekend ? zero() : copy(work.days[index].orHour || zero()) };
           item.shift = `${appliedRule.from}–${appliedRule.to}${minutes(appliedRule.to) < minutes(appliedRule.from) ? ' (+1 giorno)' : ''}`;
-          const compactShift2 = code === '2' && !weekend && hasReperibilita && rule.from === '06:00' && rule.to === '14:00' && hours === 8;
+          const compactShift2 = code === '2' && !weekend && hasReperibilita && hours === 8;
           if (!weekend && hours !== calculated && !compactShift2) item.warnings.push(`Ore indicate ${hours}, ma le fasce valgono ${calculated} secondo il sito: la sottomissione può essere rifiutata.`);
           if (!weekend && hours < 8) item.warnings.push(`${hours} ore ordinarie: il sito richiede 8 ore totali nel giorno. Non aggiungo causali o ore mancanti.`);
           if (!extras.manage && (work.days[index].strHour?.hour && !weekend || work.days[index].repHour?.hour || work.days[index].orHour?.hour && !weekend)) item.warnings.push('Extra preesistenti conservati: controllare i totali e le fasce.');
@@ -605,7 +608,7 @@
       <small>Codici: R riposo, 0–3 turno, F ferie automatiche, A/X assenza da specificare. Accetta tabella Markdown, tabulazioni o spazi. Celle vuote e codici sconosciuti bloccano l’importazione.</small>
       <details><summary id="shift-summary">Orari configurati</summary>
         <table><thead><tr><th>Codice</th><th>Inizio</th><th>Fine</th><th>Ore ordinarie</th><th>Calcolo del sito</th></tr></thead><tbody id="shift-settings"></tbody></table>
-        <p class="warning">Turno 2: dal lunedì al venerdì usa 06–15; nei giorni con reperibilità usa 06–14 mantenendo 8 ore. Sabato e domenica resta 06–14 con 8 ore STR.</p>
+        <p class="warning">Turno 2: dal lunedì al venerdì senza reperibilità aggiunge un’ora alla fine configurata. Con reperibilità e nel weekend usa la fascia configurata; sabato e domenica la conta come STR.</p>
       </details>
       <details id="extras-panel" open><summary>Straordinari e reperibilità</summary>
         <label class="check"><input id="manage-extras" type="checkbox"> <span>Gestisci STR e REP con queste regole. Se attivo, l’elenco sostituisce i valori extra attuali del mese; una lista vuota li rimuove.</span></label>
@@ -678,13 +681,24 @@
   }
   function updateCalculations() {
     const rules = shifts();
-    el('shift-summary').textContent = 'Orari configurati: ' + Object.entries(rules).map(([code, rule]) =>
-      code === '2' && rule.from === '06:00' && rule.to === '14:00' ? '2 = 06:00–15:00 lun–ven / 06:00–14:00 weekend' : `${code} = ${rule.from || '?'}–${rule.to || '?'}`).join(' · ');
+    el('shift-summary').textContent = 'Orari configurati: ' + Object.entries(rules).map(([code, rule]) => {
+      if (code !== '2') return `${code} = ${rule.from || '?'}–${rule.to || '?'}`;
+      try {
+        const extended = shift2WithExtraHour(rule);
+        return `2 = ${extended.from}–${extended.to} lun–ven senza REP / ${rule.from}–${rule.to} con REP o weekend`;
+      } catch (_) {
+        return `2 = ${rule.from || '?'}–${rule.to || '?'}`;
+      }
+    }).join(' · ');
     for (const code of Object.keys(TURNI)) try {
       const slots = shiftSlot(rules[code]);
-      el(`calculated-${code}`).textContent = code === '2' && rules[code].from === '06:00' && rules[code].to === '14:00'
-        ? '8 ord. (06–15) / 8 STR (06–14)'
-        : `${shiftHours(slots, true)} ord. / ${shiftHours(slots)} STR${minutes(rules[code].to) < minutes(rules[code].from) ? ' · fine +1 giorno' : ''}`;
+      if (code === '2') {
+        const extended = shift2WithExtraHour(rules[code]);
+        const extendedSlots = shiftSlot(extended);
+        el(`calculated-${code}`).textContent = `${shiftHours(extendedSlots, true)} ord. (${extended.from}–${extended.to}) / ${shiftHours(slots)} STR (${rules[code].from}–${rules[code].to})`;
+      } else {
+        el(`calculated-${code}`).textContent = `${shiftHours(slots, true)} ord. / ${shiftHours(slots)} STR${minutes(rules[code].to) < minutes(rules[code].from) ? ' · fine +1 giorno' : ''}`;
+      }
     } catch (e) { el(`calculated-${code}`).textContent = e.message; }
   }
   let extraRuleId = 0;
