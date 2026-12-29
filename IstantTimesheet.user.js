@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IstantTimesheet
 // @namespace    http://tampermonkey.net/
-// @version      2026-09-23.19-21-00
+// @version      2026-12-29.19:06
 // @description  try to take over the world!
 // @author       MrDblNИ
 // @match        https://main.dpp9kycckl9u1.amplifyapp.com/*
@@ -14,9 +14,9 @@
 
   const TURNI = {
     '0': { from: '09:00', to: '18:00', hours: null },
-    '1': { from: '23:00', to: '07:00', hours: null },
-    '2': { from: '07:00', to: '15:00', hours: 8 },
-    '3': { from: '15:00', to: '23:00', hours: null },
+    '1': { from: '22:00', to: '06:00', hours: null },
+    '2': { from: '06:00', to: '14:00', hours: 8 },
+    '3': { from: '14:00', to: '22:00', hours: null },
   };
 
   const copy = (value) => structuredClone(value);
@@ -68,6 +68,11 @@
   }
 
   function weekday(cal, day) { return new Date(cal.year, cal.month - 1, day, 12).getDay(); }
+  // Il sito disabilita le ore ordinarie anche nelle festività infrasettimanali.
+  // Usiamo la stessa classificazione sia nel piano sia nella UI delle assenze.
+  function isNonWorkingDay(cal, day, blockedDays) {
+    return [0, 6].includes(weekday(cal, day)) || blockedDays[day - 1] === true;
+  }
   function dateLabel(cal, day) {
     return new Date(cal.year, cal.month - 1, day, 12).toLocaleDateString('it-IT',
       { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -417,24 +422,24 @@
       row.days[index] = after;
     }
     codes.forEach((code, index) => {
-      const day = index + 1, weekend = [0, 6].includes(weekday(cal, day)), dayExtras = extras.days[index];
-      const item = { day, code, date: dateLabel(cal, day), changes: [], warnings: [] };
+      const day = index + 1, nonWorkingDay = isNonWorkingDay(cal, day, input.blockedDays), dayExtras = extras.days[index];
+      const siteHoliday = input.blockedDays[index] && ![0, 6].includes(weekday(cal, day));
+      const item = { day, code, date: dateLabel(cal, day), siteHoliday, changes: [], warnings: [] };
       items.push(item);
       try {
-        assert(weekend || !input.blockedDays[index], 'Giorno infrasettimanale disabilitato dal sito (possibile festività): regola da verificare.');
         const absence = code === 'A' || code === 'X', vacation = code === 'F', leave = absence || vacation;
         const resolution = input.absences?.[day];
         let cause = null, absenceHours = 0, absenceSlots = [];
         if (vacation) {
           cause = vacationCause(catalog);
-          absenceHours = weekend ? 0 : 8;
-          absenceSlots = weekend ? [] : shiftSlot(TURNI['0']);
-          item.shift = weekend ? 'Ferie · solo nota' : 'Ferie · 09:00–18:00';
+          absenceHours = nonWorkingDay ? 0 : 8;
+          absenceSlots = nonWorkingDay ? [] : shiftSlot(TURNI['0']);
+          item.shift = nonWorkingDay ? 'Ferie · solo nota' : 'Ferie · 09:00–18:00';
         } else if (absence) {
           assert(resolution, 'Scegli la causale nella sezione Assenze.');
           cause = catalog.find(c => c._id === resolution.causeId && c.code !== 'RC');
           assert(cause, 'Scegli una causale dal catalogo del sito (diversa da RC).');
-          if (weekend) {
+          if (nonWorkingDay) {
             item.shift = `${cause.enterprise || cause.name || cause.code} · solo nota`;
           } else {
             absenceHours = validHours(resolution.hours);
@@ -461,23 +466,23 @@
           assert(rule, `Turno ${code} non configurato.`);
           const existingRep = Number(work.days[index].repHour?.hour || 0) !== 0 || (work.days[index].repHour?.timeSlot || []).length > 0;
           const hasReperibilita = extras.manage ? dayExtras.REP.length > 0 : existingRep;
-          const appliedRule = code === '2' && !weekend && !hasReperibilita ? shift2WithExtraHour(rule) : rule;
-          const slots = shiftSlot(appliedRule, weekend ? work.days[index].strHour?.timeSlot || [] : work.days[index].timeSlot || []);
+          const appliedRule = code === '2' && !nonWorkingDay && !hasReperibilita ? shift2WithExtraHour(rule) : rule;
+          const slots = shiftSlot(appliedRule, nonWorkingDay ? work.days[index].strHour?.timeSlot || [] : work.days[index].timeSlot || []);
           const gross = shiftHours(slots), calculated = shiftHours(slots, true);
-          const hours = weekend ? 0 : appliedRule.hours === null || appliedRule.hours === undefined || appliedRule.hours === '' ? calculated : validHours(appliedRule.hours);
-          assert(weekend || (hours > 0 && hours <= 8), 'Durata ordinaria non valida (0–8 ore).');
-          nextWork = { ...work.days[index], hours, timeSlot: weekend ? [] : slots,
-            strHour: weekend ? { ...(work.days[index].strHour || {}), hour: gross, timeSlot: slots } : extras.manage ? zero() : copy(work.days[index].strHour || zero()),
-            repHour: extras.manage ? zero() : copy(work.days[index].repHour || zero()), orHour: weekend ? zero() : copy(work.days[index].orHour || zero()) };
+          const hours = nonWorkingDay ? 0 : appliedRule.hours === null || appliedRule.hours === undefined || appliedRule.hours === '' ? calculated : validHours(appliedRule.hours);
+          assert(nonWorkingDay || (hours > 0 && hours <= 8), 'Durata ordinaria non valida (0–8 ore).');
+          nextWork = { ...work.days[index], hours, timeSlot: nonWorkingDay ? [] : slots,
+            strHour: nonWorkingDay ? { ...(work.days[index].strHour || {}), hour: gross, timeSlot: slots } : extras.manage ? zero() : copy(work.days[index].strHour || zero()),
+            repHour: extras.manage ? zero() : copy(work.days[index].repHour || zero()), orHour: nonWorkingDay ? zero() : copy(work.days[index].orHour || zero()) };
           item.shift = `${appliedRule.from}–${appliedRule.to}${minutes(appliedRule.to) < minutes(appliedRule.from) ? ' (+1 giorno)' : ''}`;
-          const compactShift2 = code === '2' && !weekend && hasReperibilita && hours === 8;
-          if (!weekend && hours !== calculated && !compactShift2) item.warnings.push(`Ore indicate ${hours}, ma le fasce valgono ${calculated} secondo il sito: la sottomissione può essere rifiutata.`);
-          if (!weekend && hours < 8) item.warnings.push(`${hours} ore ordinarie: il sito richiede 8 ore totali nel giorno. Non aggiungo causali o ore mancanti.`);
-          if (!extras.manage && (work.days[index].strHour?.hour && !weekend || work.days[index].repHour?.hour || work.days[index].orHour?.hour && !weekend)) item.warnings.push('Extra preesistenti conservati: controllare i totali e le fasce.');
-          if (weekend && gross !== 8) item.warnings.push(`Straordinari conteggiati per durata intera: ${gross} ore, senza sottrarre la pausa.`);
+          const compactShift2 = code === '2' && !nonWorkingDay && hasReperibilita && hours === 8;
+          if (!nonWorkingDay && hours !== calculated && !compactShift2) item.warnings.push(`Ore indicate ${hours}, ma le fasce valgono ${calculated} secondo il sito: la sottomissione può essere rifiutata.`);
+          if (!nonWorkingDay && hours < 8) item.warnings.push(`${hours} ore ordinarie: il sito richiede 8 ore totali nel giorno. Non aggiungo causali o ore mancanti.`);
+          if (!extras.manage && (work.days[index].strHour?.hour && !nonWorkingDay || work.days[index].repHour?.hour || work.days[index].orHour?.hour && !nonWorkingDay)) item.warnings.push('Extra preesistenti conservati: controllare i totali e le fasce.');
+          if (nonWorkingDay && gross !== 8) item.warnings.push(`Straordinari conteggiati per durata intera: ${gross} ore, senza sottrarre la pausa.`);
         }
         let rc = rows.find(isRC);
-        if (code === 'R' && !weekend && !rc) {
+        if (code === 'R' && !nonWorkingDay && !rc) {
           const candidates = catalog.filter(c => c.code === 'RC');
           assert(candidates.length === 1, 'RC non disponibile in modo univoco nel catalogo.');
           rc = ensureRow(candidates[0]);
@@ -497,20 +502,20 @@
           nextWork.repHour = { ...(work.days[index].repHour || {}), hour: shiftHours(repSlots), timeSlot: repSlots };
         }
         setDay(work, index, nextWork);
-        if (rc) setDay(rc, index, { ...cleared(rc.days[index]), ...(code === 'R' && !weekend ? { hours: 8, timeSlot: shiftSlot(TURNI['0'], rc.days[index].timeSlot || []) } : {}) });
+        if (rc) setDay(rc, index, { ...cleared(rc.days[index]), ...(code === 'R' && !nonWorkingDay ? { hours: 8, timeSlot: shiftSlot(TURNI['0'], rc.days[index].timeSlot || []) } : {}) });
         if (cause) {
           const row = ensureRow(cause);
-          const slots = vacation && !weekend ? shiftSlot(TURNI['0'], row.days[index].timeSlot || []) : absenceSlots;
+          const slots = vacation && !nonWorkingDay ? shiftSlot(TURNI['0'], row.days[index].timeSlot || []) : absenceSlots;
           const after = { ...cleared(row.days[index]), hours: absenceHours, timeSlot: slots, info: '' };
-          if (weekend) after.info = causeInfo('', cause, cal, day);
+          if (nonWorkingDay) after.info = causeInfo('', cause, cal, day);
           setDay(row, index, after);
         }
         const total = rows.reduce((sum, row) => sum + Number(row.days[index].hours || 0), 0);
-        if (!weekend && total !== 8 && !item.warnings.some(w => w.includes('richiede 8'))) {
+        if (!nonWorkingDay && total !== 8 && !item.warnings.some(w => w.includes('richiede 8'))) {
           item.warnings.push(`Totale ordinarie/causali ${total} ore: il sito richiede 8 ore nel giorno. Non aggiungo ore o causali mancanti.`);
         }
         item.changes = edits.filter(e => e.day === day).map(e => ({ label: rows.find(r => rowId(r) === e.id).commessa.code, before: e.before, after: e.after }));
-        item.result = `${weekend ? 'STR' : 'Ord'} ${weekend ? nextWork.strHour?.hour || 0 : nextWork.hours}h${rc && code === 'R' && !weekend ? ' · RC 8h' : ''}${cause ? ` · ${cause.enterprise || cause.code} ${absenceHours}h` : ''}${extras.manage && !weekend && nextWork.strHour?.hour ? ` · STR ${nextWork.strHour.hour}h` : ''}${extras.manage && nextWork.repHour?.hour ? ` · REP ${nextWork.repHour.hour}h` : ''}`;
+        item.result = `${nonWorkingDay ? 'STR' : 'Ord'} ${nonWorkingDay ? nextWork.strHour?.hour || 0 : nextWork.hours}h${rc && code === 'R' && !nonWorkingDay ? ' · RC 8h' : ''}${cause ? ` · ${cause.enterprise || cause.code} ${absenceHours}h` : ''}${extras.manage && !nonWorkingDay && nextWork.strHour?.hour ? ` · STR ${nextWork.strHour.hour}h` : ''}${extras.manage && nextWork.repHour?.hour ? ` · REP ${nextWork.repHour.hour}h` : ''}`;
         item.warnings.forEach(w => warnings.push(`Giorno ${day}: ${w}`));
       } catch (error) { item.error = error.message; errors.push(`Giorno ${day}: ${error.message}`); }
     });
@@ -608,7 +613,7 @@
       <small>Codici: R riposo, 0–3 turno, F ferie automatiche, A/X assenza da specificare. Accetta tabella Markdown, tabulazioni o spazi. Celle vuote e codici sconosciuti bloccano l’importazione.</small>
       <details><summary id="shift-summary">Orari configurati</summary>
         <table><thead><tr><th>Codice</th><th>Inizio</th><th>Fine</th><th>Ore ordinarie</th><th>Calcolo del sito</th></tr></thead><tbody id="shift-settings"></tbody></table>
-        <p class="warning">Turno 2: dal lunedì al venerdì senza reperibilità aggiunge un’ora alla fine configurata. Con reperibilità e nel weekend usa la fascia configurata; sabato e domenica la conta come STR.</p>
+        <p class="warning">Turno 2: nei giorni feriali senza reperibilità aggiunge un’ora alla fine configurata. Con reperibilità, nei weekend e nei festivi usa la fascia configurata; sabato, domenica e festivi la contano come STR. I festivi infrasettimanali sono rilevati dalle celle ordinarie disabilitate dal sito.</p>
       </details>
       <details id="extras-panel" open><summary>Straordinari e reperibilità</summary>
         <label class="check"><input id="manage-extras" type="checkbox"> <span>Gestisci STR e REP con queste regole. Se attivo, l’elenco sostituisce i valori extra attuali del mese; una lista vuota li rimuove.</span></label>
@@ -685,7 +690,7 @@
       if (code !== '2') return `${code} = ${rule.from || '?'}–${rule.to || '?'}`;
       try {
         const extended = shift2WithExtraHour(rule);
-        return `2 = ${extended.from}–${extended.to} lun–ven senza REP / ${rule.from}–${rule.to} con REP o weekend`;
+        return `2 = ${extended.from}–${extended.to} feriali senza REP / ${rule.from}–${rule.to} con REP o weekend/festivi`;
       } catch (_) {
         return `2 = ${rule.from || '?'}–${rule.to || '?'}`;
       }
@@ -771,24 +776,27 @@
     loaded = { cal, dialog: c.dialog, dispatch: c.dispatch };
     invalidate(changedContext); inspect(c); status('Sito riletto. L’anteprima si aggiorna automaticamente quando modifichi codici, turni, assenze o regole STR/REP.');
   }
-  function sourceKey(cal) { return `${cal.key}\n${el('month').value}\n${el('codes').value}`; }
+  function sourceKey(c) {
+    // Ricrea le schede A/X se cambiano le festività rilevate nella griglia.
+    return `${c.cal.key}\n${el('month').value}\n${el('codes').value}\n${c.blockedDays.map(Number).join('')}`;
+  }
   function readCodes() {
     const c = snapshot();
     assert(el('month').value === `${c.cal.year}-${String(c.cal.month).padStart(2, '0')}`, 'Mese incollato e mese del sito non coincidono.');
     const codes = parseCodes(el('codes').value, c.cal.count), catalog = causeCatalog(c.state);
-    const key = sourceKey(c.cal);
+    const key = sourceKey(c);
     invalidate();
     if (parsed?.key === key && parsed.catalogBase === canonical(catalog)) { status(`${codes.length} codici letti. Scelte di assenza conservate.`); return; }
     parsed = { key, catalogBase: canonical(catalog) }; el('absences').replaceChildren();
     codes.forEach((code, index) => {
       if (code !== 'A' && code !== 'X') return;
-      const day = index + 1, weekend = [0, 6].includes(weekday(c.cal, day)), box = document.createElement('div'); box.className = 'absence'; box.dataset.day = day;
+      const day = index + 1, nonWorkingDay = isNonWorkingDay(c.cal, day, c.blockedDays), box = document.createElement('div'); box.className = 'absence'; box.dataset.day = day;
       const title = document.createElement('strong'); title.textContent = `${dateLabel(c.cal, day)} · ${code}: scegli come compilare l’assenza`;
       box.append(title);
       const fields = document.createElement('div');
-      fields.innerHTML = `<label for="cause-${day}">Causale del giorno ${day}</label><select id="cause-${day}"></select>${weekend ? `<small>Weekend: ore e fasce restano a zero; in info verrà aggiunto “nome causale il ${shortDate(c.cal, day)}”.</small>` : `<div class="grid"><div><label for="absence-hours-${day}">Ore assenza giorno ${day}</label><input id="absence-hours-${day}" type="number" min="0.5" max="8" step="0.5" value="8"></div><div><label for="slot-mode-${day}">Fascia assenza giorno ${day}</label><select id="slot-mode-${day}"><option value="">Da confermare</option><option value="none">Nessuna fascia richiesta</option><option value="slots" selected="selected">Inserisco una fascia</option></select></div></div><label for="absence-slots-${day}">Orari assenza giorno ${day} (se richiesti)</label><textarea id="absence-slots-${day}" rows="1" placeholder="09:00-18:00">09:00-18:00</textarea>`}`;
+      fields.innerHTML = `<label for="cause-${day}">Causale del giorno ${day}</label><select id="cause-${day}"></select>${nonWorkingDay ? `<small>Weekend/festivo: ore e fasce restano a zero; in info verrà aggiunto “nome causale il ${shortDate(c.cal, day)}”.</small>` : `<div class="grid"><div><label for="absence-hours-${day}">Ore assenza giorno ${day}</label><input id="absence-hours-${day}" type="number" min="0.5" max="8" step="0.5" value="8"></div><div><label for="slot-mode-${day}">Fascia assenza giorno ${day}</label><select id="slot-mode-${day}"><option value="">Da confermare</option><option value="none">Nessuna fascia richiesta</option><option value="slots" selected="selected">Inserisco una fascia</option></select></div></div><label for="absence-slots-${day}">Orari assenza giorno ${day} (se richiesti)</label><textarea id="absence-slots-${day}" rows="1" placeholder="09:00-18:00">09:00-18:00</textarea>`}`;
       const copyButton = document.createElement('button'); copyButton.type = 'button'; copyButton.className = 'secondary';
-      copyButton.textContent = weekend ? 'Copia causale negli altri A/X incompleti' : 'Copia dati negli altri A/X incompleti';
+      copyButton.textContent = nonWorkingDay ? 'Copia causale negli altri A/X incompleti' : 'Copia dati negli altri A/X incompleti';
       copyButton.addEventListener('click', () => run(() => copyAbsence(day)));
       fields.append(copyButton);
       box.append(fields); el('absences').append(box);
@@ -832,7 +840,7 @@
   function prepare() {
     let c = snapshot();
     const catalogBase = canonical(c.state.specialCommissions || []);
-    if (parsed?.key !== sourceKey(c.cal) || parsed.catalogBase !== catalogBase) {
+    if (parsed?.key !== sourceKey(c) || parsed.catalogBase !== catalogBase) {
       readCodes();
       c = snapshot();
     }
@@ -856,7 +864,7 @@
     }
     p.items.forEach(item => {
       const tr = document.createElement('tr');
-      const date = document.createElement('td'); date.className = 'day'; date.textContent = item.date;
+      const date = document.createElement('td'); date.className = 'day'; date.textContent = item.date + (item.siteHoliday ? ' · Festivo (sito)' : '');
       const shift = document.createElement('td'); shift.textContent = `${item.code} · ${item.shift || (item.code === 'R' ? 'Riposo' : item.code === 'F' ? 'Ferie' : 'Assenza')}`;
       tr.append(date, shift, stateCell(c.state.commesse_selezionate, item.day - 1), stateCell(p.next, item.day - 1));
       const td = document.createElement('td'); td.textContent = item.error || item.result || 'Nessuna variazione';
